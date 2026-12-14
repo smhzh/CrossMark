@@ -5,14 +5,25 @@
 
 from __future__ import annotations
 import os
+from PIL import Image
 import torch
 from diffusers import StableDiffusion3Pipeline, StableDiffusionPipeline
 from tqdm import tqdm
-
-from sd35_pipeline_utils import PROMPTS
+from huggingface_hub import hf_hub_download
 
 ## Change to "sd15" to generate from SD1.5 instead of SD3.5
 SOURCE = "sd35"
+
+## Load COCO Prompts.
+def load_prompts():
+    path = hf_hub_download(
+        repo_id="pierrefdz/stable-signature",
+        filename="coco-prompts-5k.txt",
+        repo_type="dataset"
+    )
+
+    with open(path, encoding="utf-8") as f:
+        return [line.strip() for line in f if line.strip()]
 
 def stage1_generate(data_root, n_images, device, out_dir, source_model=SOURCE):
     """Generate n_images from the chosen source model."""
@@ -30,7 +41,8 @@ def stage1_generate(data_root, n_images, device, out_dir, source_model=SOURCE):
             torch_dtype=torch.bfloat16,
             token=os.environ.get("HF_TOKEN", None),
         ).to(device)
-        gen_kwargs = dict(num_inference_steps=40, guidance_scale=4.5)
+        gen_kwargs = dict(num_inference_steps=40, guidance_scale=4.5,
+                          height=1024, width=1024)
     # Load SD1.5 for image generation
     elif source_model == "sd15":
         pipe = StableDiffusionPipeline.from_pretrained(
@@ -49,9 +61,11 @@ def stage1_generate(data_root, n_images, device, out_dir, source_model=SOURCE):
         out_path = gen_dir / f"{i:05d}.png"
         if out_path.exists():
             continue
-        image = pipe(prompt=PROMPTS[i % len(PROMPTS)], **gen_kwargs).images[0]
+        generator = torch.Generator(device=device).manual_seed(42 + i)
+        image = pipe(prompt=prompts[i], generator=generator, **gen_kwargs).images[0]
         # resize for common comparison.
-        image.resize((256, 256)).save(out_path)
+        image = image.resize((256, 256), Image.Resampling.LANCZOS)
+        image.save(out_path)
 
     del pipe
     torch.cuda.empty_cache()
